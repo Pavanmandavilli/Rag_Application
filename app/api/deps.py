@@ -23,7 +23,7 @@ def get_embedding_provider() -> EmbeddingProvider:
 
 @lru_cache
 def get_retriever() -> Retriever:
-    return PgVectorRetriever()
+    return PgVectorRetriever(get_embedding_provider())
 
 
 @lru_cache
@@ -42,7 +42,7 @@ def get_orchestrator() -> Orchestrator:
     llm = get_llm_provider()
     return Orchestrator(
         router=RouterAgent(llm, settings),
-        retriever=RetrieverAgent(get_embedding_provider(), get_retriever(), settings),
+        retriever=RetrieverAgent(get_retriever(), settings),
         answerer=AnswerAgent(llm, settings),
         checker=CheckerAgent(llm, settings),
         bus=get_progress_bus(),
