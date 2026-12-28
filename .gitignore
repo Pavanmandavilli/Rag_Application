@@ -13,4 +13,4 @@ docs/
 .codex
 .claude
 /tests/*
-!/tests/test_evals.py
+/tests/test_evals.py
