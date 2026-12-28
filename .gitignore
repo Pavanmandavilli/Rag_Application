@@ -14,3 +14,4 @@ docs/
 .claude
 /tests/*
 /tests/test_evals.py
+/tests/test_guard.py

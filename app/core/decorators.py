@@ -73,8 +73,8 @@ def retry_with_backoff(
         async def _sleep_before_retry(exc: Exception, attempt: int, delay: float) -> float:
             wait = min(max(delay, _retry_after_seconds(exc) or 0.0), max_delay)
             logger.warning(
-                "retry function=%s attempt=%s/%s wait=%.1fs error=%r",
-                name, attempt, attempts, wait, exc,
+                "retry function=%s attempt=%s/%s wait=%.1fs error=%s",
+                name, attempt, attempts, wait, type(exc).__name__,
             )
             await asyncio.sleep(wait)
             return min(delay * multiplier, max_delay)

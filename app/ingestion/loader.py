@@ -7,7 +7,8 @@ from uuid import UUID, uuid4
 from app.chunking.chunker import batched, iter_document_chunks
 from app.core.config import Settings
 from app.embeddings.embeddings import EmbeddingProvider
-from app.ingestion.parser import IngestionError, extract_pages, validate_pdf
+from app.guard.policy import Guard, UPLOAD_REFUSAL, contains_unwanted_instructions
+from app.ingestion.parser import IngestionError, PageText, extract_pages, validate_pdf
 from app.retrieval.retriever import Retriever
 from app.schemas.models import EmbeddedChunk
 
@@ -28,6 +29,7 @@ class IngestionService:
         self.embeddings = embeddings
         self.retriever = retriever
         self.settings = settings
+        self.guard = Guard(settings)
 
     async def ingest(self, filename: str, pdf_bytes: bytes) -> IngestResult:
         max_bytes = self.settings.max_upload_mb * 1024 * 1024
@@ -44,9 +46,16 @@ class IngestionService:
                 "PDF contains no extractable text (scanned PDFs need OCR, which is not supported)",
                 422,
             )
+        filename = Path(filename.replace("\\", "/")).name
+        document_text = "\n".join([filename, *(page.text for page in pages)])
+        if await asyncio.to_thread(contains_unwanted_instructions, document_text):
+            raise IngestionError(UPLOAD_REFUSAL, 422)
 
+        name = Path(filename)
+        filename = self.guard.redact(name.stem) + name.suffix
+        indexed_pages = await asyncio.to_thread(self._redact_pages, pages)
         chunk_stream = iter_document_chunks(
-            pages, self.settings.chunk_size, self.settings.chunk_overlap
+            indexed_pages, self.settings.chunk_size, self.settings.chunk_overlap
         )
         embedded: list[EmbeddedChunk] = []
         for batch in batched(chunk_stream, EMBED_BATCH_SIZE):
@@ -62,8 +71,7 @@ class IngestionService:
             )
 
         document_id = uuid4()
-        safe_filename = Path(filename.replace("\\", "/")).name
-        source_path = self.settings.documents_dir / f"{document_id.hex}_{safe_filename}"
+        source_path = self.settings.documents_dir / f"{document_id.hex}_{filename}"
         try:
             await asyncio.to_thread(self._store_pdf, source_path, pdf_bytes)
         except OSError as exc:
@@ -91,3 +99,6 @@ class IngestionService:
     def _store_pdf(path: Path, pdf_bytes: bytes) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(pdf_bytes)
+
+    def _redact_pages(self, pages: list[PageText]) -> list[PageText]:
+        return [PageText(page.page_number, self.guard.redact(page.text)) for page in pages]
