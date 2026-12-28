@@ -8,3 +8,7 @@ venv/
 .vscode/
 *.log
 docs/
+.freebuff
+.codex
+.claude
+tests/

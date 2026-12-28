@@ -6,7 +6,6 @@ from contextlib import aclosing
 
 from app.core.config import Settings, get_settings
 from app.core.decorators import timed
-from app.embeddings.embeddings import EmbeddingProvider
 from app.llm.base import LLMProvider
 from app.prompts.prompts import answer_messages, checker_messages, router_messages
 from app.retrieval.retriever import Retriever
@@ -74,19 +73,13 @@ class RouterAgent:
 
 
 class RetrieverAgent:
-    def __init__(
-        self, embeddings: EmbeddingProvider, retriever: Retriever, settings: Settings | None = None
-    ):
-        self.embeddings = embeddings
+    def __init__(self, retriever: Retriever, settings: Settings | None = None):
         self.retriever = retriever
         self.settings = settings or get_settings()
 
     @timed
     async def retrieve(self, question: str) -> list[RetrievedChunk]:
-        query_embedding = await self.embeddings.embed_one(question)
-        candidates = await self.retriever.search(
-            question, query_embedding, self.settings.top_k
-        )
+        candidates = await self.retriever.search(question, self.settings.top_k)
         relevant = [
             chunk
             for chunk in candidates
