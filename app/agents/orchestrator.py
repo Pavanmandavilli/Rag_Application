@@ -20,6 +20,7 @@ from app.agents.agents import (
 )
 from app.core.config import Settings
 from app.core.decorators import timed
+from app.guard.policy import Guard, contains_unwanted_instructions
 from app.schemas.models import Citation, RetrievedChunk, RouterDecision, Verdict
 from app.utils.progress import ProgressBus
 
@@ -64,6 +65,7 @@ class Orchestrator:
         self.checker = checker
         self.bus = bus
         self.settings = settings
+        self.guard = Guard(settings)
         self.graph = self._build_graph()
 
     @staticmethod
@@ -97,24 +99,23 @@ class Orchestrator:
             raise TimeoutError("request deadline exceeded")
         return min(remaining, self.settings.agent_step_timeout)
 
-    def _finish(self, writer: StreamWriter, state: OrchestrationState) -> None:
-        final_answer = state["final_token"] or state["answer"]
-        if state["final_token"] is not None:
-            self._emit(writer, "token", {"content": state["final_token"]})
-        self._emit(writer, "answer", {"content": final_answer})
-        self._emit(
-            writer,
-            "citations",
-            {"citations": [citation.model_dump() for citation in state["citations"]]},
-        )
-        self._emit(writer, "done", {"request_id": state["request_id"]})
+    def _final_events(self, answer: str, sources: list[Citation], request_id: str) -> list[Event]:
+        answer = self._safe_answer(answer)
+        citations = []
+        if not is_refusal(answer):
+            citations = [
+                {"document": self.guard.redact(citation.document), "page": citation.page}
+                for citation in sources
+            ]
         self.bus.publish(
-            {
-                "request_id": state["request_id"],
-                "agent": "orchestrator",
-                "status": "done",
-            }
+            {"request_id": request_id, "agent": "orchestrator", "status": "done"}
         )
+        return [
+            ("token", {"content": answer}),
+            ("answer", {"content": answer}),
+            ("citations", {"citations": citations}),
+            ("done", {"request_id": request_id}),
+        ]
 
     def _build_graph(self):
         graph = StateGraph(OrchestrationState)
@@ -181,9 +182,12 @@ class Orchestrator:
             count=False,
             status="routed",
             route=decision.route,
-            reason=decision.reason,
         )
-        return {"decision": decision, "steps": steps}
+        safe_reply = self._safe_answer(decision.reply) if decision.reply else None
+        return {
+            "decision": decision.model_copy(update={"reason": "", "reply": safe_reply}),
+            "steps": steps,
+        }
 
     async def _reply(self, state: OrchestrationState) -> dict[str, Any]:
         decision = state["decision"]
@@ -226,8 +230,12 @@ class Orchestrator:
                 if time.monotonic() > state["deadline"]:
                     raise TimeoutError("request deadline exceeded")
                 parts.append(token)
-                self._emit(writer, "token", {"content": token})
-        return {"answer": "".join(parts).strip(), "steps": steps}
+        return {"answer": self._safe_answer("".join(parts).strip()), "steps": steps}
+
+    def _safe_answer(self, answer: str) -> str:
+        if not answer or contains_unwanted_instructions(answer):
+            return REFUSAL
+        return self.guard.redact(answer)
 
     async def _answer_success(self, state: OrchestrationState) -> dict[str, Any]:
         return {
@@ -248,7 +256,7 @@ class Orchestrator:
             )
         except Exception as exc:
             logger.warning(
-                "checker unavailable (%r); accepting answer unverified", exc
+                "checker unavailable (%s); accepting answer unverified", type(exc).__name__
             )
             verdict = Verdict(
                 supported=True,
@@ -264,13 +272,13 @@ class Orchestrator:
                 reason=verdict.reason,
             )
         else:
+            verdict = verdict.model_copy(update={"reason": ""})
             self._step(
                 writer,
                 state,
                 "checker",
                 count=False,
                 status="supported" if verdict.supported else "rejected",
-                reason=verdict.reason,
             )
         return {"verdict": verdict, "steps": steps}
 
@@ -289,17 +297,20 @@ class Orchestrator:
             writer,
             "retry",
             {
-                "reason": verdict.reason,
+                "reason": "The checker could not verify the draft.",
                 "message": "Previous draft was not supported by the documents and was discarded.",
             },
         )
-        return {"attempt": state["attempt"] + 1, "retry_reason": verdict.reason}
+        return {"attempt": state["attempt"] + 1, "retry_reason": "Unsupported claims."}
 
     async def _refusal(self, state: OrchestrationState) -> dict[str, Any]:
         return {"final_token": REFUSAL, "citations": []}
 
     async def _complete(self, state: OrchestrationState) -> dict[str, Any]:
-        self._finish(get_stream_writer(), state)
+        writer = get_stream_writer()
+        answer = state["final_token"] or state["answer"]
+        for event, payload in self._final_events(answer, state["citations"], state["request_id"]):
+            self._emit(writer, event, payload)
         return {}
 
 
@@ -339,8 +350,12 @@ class Orchestrator:
     @timed
     async def run(self, question: str) -> AsyncIterator[Event]:
         request_id = uuid4().hex[:8]
+        if contains_unwanted_instructions(question):
+            for event in self._final_events(REFUSAL, [], request_id):
+                yield event
+            return
         initial_state: OrchestrationState = {
-            "question": question,
+            "question": self.guard.redact(question),
             "request_id": request_id,
             "deadline": time.monotonic() + self.settings.request_timeout,
             "steps": 0,
@@ -361,7 +376,7 @@ class Orchestrator:
                 async for item in events:
                     yield item["event"], item["data"]
         except Exception as exc:
-            logger.exception("ask failed request_id=%s", request_id)
+            logger.error("ask failed request_id=%s error=%s", request_id, type(exc).__name__)
             if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
                 message = "The request timed out. Please try again."
             elif isinstance(exc, StepLimitExceeded):

@@ -6,6 +6,7 @@ from contextlib import aclosing
 
 from app.core.config import Settings, get_settings
 from app.core.decorators import timed
+from app.guard.policy import Guard, contains_unwanted_instructions
 from app.llm.base import LLMProvider
 from app.prompts.prompts import answer_messages, checker_messages, router_messages
 from app.retrieval.retriever import Retriever
@@ -62,7 +63,7 @@ class RouterAgent:
             )
             return parse_json_model(raw, RouterDecision)
         except Exception as exc:
-            logger.warning("router failed (%r); using keyword fallback", exc)
+            logger.warning("router failed (%s); using keyword fallback", type(exc).__name__)
             return self._fallback_route(question)
 
     @staticmethod
@@ -76,14 +77,18 @@ class RetrieverAgent:
     def __init__(self, retriever: Retriever, settings: Settings | None = None):
         self.retriever = retriever
         self.settings = settings or get_settings()
+        self.guard = Guard(self.settings)
 
     @timed
     async def retrieve(self, question: str) -> list[RetrievedChunk]:
         candidates = await self.retriever.search(question, self.settings.top_k)
         relevant = [
-            chunk
+            chunk.model_copy(update={
+                "content": self.guard.redact(chunk.content),
+                "document": self.guard.redact(chunk.document),
+            })
             for chunk in candidates
-            if (
+            if not contains_unwanted_instructions(f"{chunk.document}\n{chunk.content}") and (
                 (chunk.vector_score is not None and chunk.vector_score >= self.settings.min_score)
                 or (chunk.bm25_score is not None and chunk.bm25_score > 0)
                 or (chunk.vector_score is None and chunk.score >= self.settings.min_score)

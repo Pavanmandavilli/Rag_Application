@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from app.api.routes import router
@@ -41,6 +42,16 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Document Q&A Agent Service", version="1.1.0", lifespan=lifespan)
 logger.info("app initialized with title=%s version=%s", app.title, app.version)
 app.include_router(router)
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(_request: Request, exc: RequestValidationError):
+    # FastAPI's default response includes the rejected input value.
+    details = [
+        {key: error[key] for key in ("loc", "msg", "type")}
+        for error in exc.errors()
+    ]
+    return JSONResponse({"detail": details}, status_code=422)
 
 
 @app.exception_handler(Exception)
