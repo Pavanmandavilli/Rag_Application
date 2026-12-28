@@ -89,6 +89,10 @@ The agent checks the top `TOP_K` results (default 5) and keeps matches with cosi
 
 Run the retrieval tests with `python -m unittest discover -s tests -v`. They use simulated database results and require no API keys.
 
+## Evaluations
+
+See [app/evals](app/evals/README.md) to run the labeled dataset against the indexed PDFs. Use `python -m app.evals --retrieval-only` for ranking metrics or `python -m app.evals` for the complete LangGraph and RAGAS evaluation. Evaluations run separately from the API.
+
 ## Environment setup
 
 Copy `.env.example` to `.env`, then add your API keys and choose the LLM provider. Keep `.env` private; it contains secrets.
